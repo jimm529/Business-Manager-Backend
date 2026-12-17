@@ -8,6 +8,7 @@ import {
 import {
   getMessages,
   sendMessage,
+  markConversationRead,
 } from '../controllers/messageController.js';
 import { protect, requirePermission, requireModule } from '../middleware/authMiddleware.js';
 import { MODULES } from '../config/modules.js';
@@ -34,6 +35,8 @@ router.post(
   uploadConversationDocumentMiddleware,
   uploadConversationDocument
 );
+
+router.patch('/:id/read', requirePermission(PERMISSIONS.MESSAGES_READ), markConversationRead);
 
 router.route('/:id/messages')
   .get(requirePermission(PERMISSIONS.MESSAGES_READ), getMessages)

@@ -1,7 +1,8 @@
 import Message from '../models/Message.js';
 import Conversation from '../models/Conversation.js';
 import Bid from '../models/Bid.js';
-import { emitToConversation, emitToUser } from '../socket.js';
+import { emitToConversation } from '../socket.js';
+import { bumpUnread, notifyConversationUpdate, markConversationReadFor } from '../utils/unread.js';
 
 /**
  * @desc    Get message history for a conversation
@@ -37,6 +38,9 @@ export const getMessages = async (req, res, next) => {
       .populate('bid')
       .populate('sender', 'fullName email role jobTitle')
       .sort({ createdAt: 1 });
+
+    // Opening the thread means its messages are seen
+    await markConversationReadFor(Conversation, Message, conversationId, req.user, isVendor);
 
     return res.status(200).json({
       success: true,
@@ -120,20 +124,47 @@ export const sendMessage = async (req, res, next) => {
     conversation.lastMessageText = message.content;
     conversation.lastMessageType = message.type;
     conversation.lastMessageAt = message.createdAt;
+    bumpUnread(conversation, isVendor ? 'vendor' : 'operator');
     await conversation.save();
 
     // Emit real-time Socket.io events
     emitToConversation(conversationId, 'new_message', populatedMessage);
-    emitToUser(conversation.operator.toString(), 'conversation_updated', {
-      conversationId,
-      lastMessage: populatedMessage,
-      lastMessageAt: message.createdAt,
-    });
+    await notifyConversationUpdate(conversation, populatedMessage);
 
     return res.status(201).json({
       success: true,
       data: populatedMessage,
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * @desc    Mark a conversation as read for the signed-in person
+ * @route   PATCH /api/conversations/:id/read
+ * @access  Private (participants of the conversation)
+ */
+export const markConversationRead = async (req, res, next) => {
+  try {
+    const userId = (req.user._id || req.user.id).toString();
+    const { id: conversationId } = req.params;
+
+    const conversation = await Conversation.findById(conversationId);
+    if (!conversation) {
+      return res.status(404).json({ success: false, message: 'Conversation not found' });
+    }
+
+    const isVendor = (req.user.role || '').toLowerCase() === 'vendor';
+    const isAuthorized = isVendor
+      ? conversation.vendor?.toString() === req.vendorId?.toString()
+      : conversation.operator?.toString() === userId;
+    if (!isAuthorized) {
+      return res.status(403).json({ success: false, message: 'Forbidden: You are not part of this conversation' });
+    }
+
+    await markConversationReadFor(Conversation, Message, conversationId, req.user, isVendor);
+    return res.status(200).json({ success: true });
   } catch (error) {
     next(error);
   }

@@ -5,6 +5,7 @@ import { finalizeBidAsOrder } from '../utils/finalizeBid.js';
 import { formatINR, formatRate } from '../utils/currency.js';
 import Lot from '../models/Lot.js';
 import { emitToConversation } from '../socket.js';
+import { bumpUnread, notifyConversationUpdate } from '../utils/unread.js';
 
 /**
  * @desc    Get all bids for authenticated operator
@@ -257,11 +258,13 @@ export const counterBid = async (req, res, next) => {
       conversation.lastMessageText = messageContent;
       conversation.lastMessageType = 'counter_offer';
       conversation.lastMessageAt = message.createdAt;
+      bumpUnread(conversation, 'operator');
       await conversation.save();
 
       const populatedMessage = await Message.findById(message._id).populate('bid');
       emitToConversation(conversation._id.toString(), 'new_message', populatedMessage);
       emitToConversation(conversation._id.toString(), 'bid_updated', bid);
+      await notifyConversationUpdate(conversation, populatedMessage);
     }
 
     return res.status(200).json({
@@ -409,11 +412,13 @@ export const declineBid = async (req, res, next) => {
       conversation.lastMessage = message._id;
       conversation.lastMessageText = message.content;
       conversation.lastMessageAt = message.createdAt;
+      bumpUnread(conversation, 'operator');
       await conversation.save();
 
       const populatedMessage = await Message.findById(message._id).populate('bid');
       emitToConversation(conversation._id.toString(), 'new_message', populatedMessage);
       emitToConversation(conversation._id.toString(), 'bid_updated', bid);
+      await notifyConversationUpdate(conversation, populatedMessage);
     }
 
     return res.status(200).json({

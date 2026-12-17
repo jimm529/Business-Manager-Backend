@@ -59,6 +59,11 @@ const conversationSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    isSeedData: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
   },
   {
     timestamps: true,

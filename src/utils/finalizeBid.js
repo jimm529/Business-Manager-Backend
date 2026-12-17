@@ -2,6 +2,7 @@ import Order from '../models/Order.js';
 import Conversation from '../models/Conversation.js';
 import Message from '../models/Message.js';
 import { emitToConversation } from '../socket.js';
+import { bumpUnread, notifyConversationUpdate } from './unread.js';
 import { formatINR } from './currency.js';
 
 /**
@@ -82,11 +83,13 @@ export const finalizeBidAsOrder = async ({ bid, actor, notes = '' }) => {
     conversation.lastMessageText = message.content;
     conversation.lastMessageType = 'system';
     conversation.lastMessageAt = message.createdAt || new Date();
+    bumpUnread(conversation, actor.role);
     await conversation.save();
 
     const populated = await Message.findById(message._id).populate('bid');
     emitToConversation(conversation._id.toString(), 'new_message', populated);
     emitToConversation(conversation._id.toString(), 'bid_updated', bid);
+    await notifyConversationUpdate(conversation, populated);
   }
 
   return { order, transaction };

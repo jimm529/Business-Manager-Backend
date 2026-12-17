@@ -51,6 +51,11 @@ const messageSchema = new mongoose.Schema(
         ref: 'User',
       },
     ],
+    isSeedData: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
   },
   {
     timestamps: true,
