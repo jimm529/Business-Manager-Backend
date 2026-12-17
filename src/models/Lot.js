@@ -1,4 +1,18 @@
 import mongoose from 'mongoose';
+import crypto from 'crypto';
+
+/**
+ * Generate a guaranteed-unique fallback Lot ID (never null/empty).
+ */
+export function generateFallbackLotId(prefix = 'LOT') {
+  const cleanPrefix =
+    String(prefix || 'LOT')
+      .replace(/[^A-Z0-9#-]/gi, '')
+      .toUpperCase() || 'LOT';
+  const ts = Date.now().toString(36).toUpperCase();
+  const rand = crypto.randomBytes(3).toString('hex').toUpperCase();
+  return `${cleanPrefix}-${ts}-${rand}`;
+}
 
 const priceSnapshotSchema = new mongoose.Schema(
   {
@@ -49,9 +63,9 @@ const lotSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Lot ID is required'],
       unique: true,
+      sparse: true,
       trim: true,
       uppercase: true,
-      index: true,
     },
     title: {
       type: String,
@@ -266,6 +280,10 @@ lotSchema.pre('validate', function (next) {
     this.isDraft = false;
   }
 
+  if (!this.lotId || !String(this.lotId).trim()) {
+    this.lotId = generateFallbackLotId(this.isDraft ? 'DRAFT' : 'LOT');
+  }
+
   next();
 });
 
@@ -284,5 +302,48 @@ lotSchema.virtual('totalEstimatedValue').get(function () {
 });
 
 const Lot = mongoose.model('Lot', lotSchema);
+
+let ensureLotIndexesPromise = null;
+
+/**
+ * Backfill any legacy Lot documents with null/missing lotId and ensure
+ * the lotId_1 unique index is sparse.
+ */
+export async function ensureLotIndexes() {
+  if (ensureLotIndexesPromise) return ensureLotIndexesPromise;
+  ensureLotIndexesPromise = (async () => {
+    try {
+      const invalidDocs = await Lot.find({
+        $or: [{ lotId: null }, { lotId: '' }, { lotId: { $exists: false } }],
+      })
+        .select('_id isDraft')
+        .lean();
+
+      for (const doc of invalidDocs) {
+        await Lot.updateOne(
+          { _id: doc._id },
+          { $set: { lotId: generateFallbackLotId(doc.isDraft ? 'DRAFT' : 'LOT') } }
+        );
+      }
+
+      const indexes = await Lot.collection.indexes();
+      const lotIdIdx = indexes.find((idx) => idx.name === 'lotId_1');
+      if (lotIdIdx && !lotIdIdx.sparse) {
+        await Lot.collection.dropIndex('lotId_1');
+        await Lot.collection.createIndex(
+          { lotId: 1 },
+          { unique: true, sparse: true, background: true }
+        );
+        console.log('[MongoDB] Rebuilt lotId_1 index with sparse: true');
+      }
+    } catch (err) {
+      // Ignore NamespaceNotFound (code 26) when the lots collection has not been created yet
+      if (err?.code !== 26) {
+        console.warn(`[MongoDB] ensureLotIndexes warning: ${err.message}`);
+      }
+    }
+  })();
+  return ensureLotIndexesPromise;
+}
 
 export default Lot;

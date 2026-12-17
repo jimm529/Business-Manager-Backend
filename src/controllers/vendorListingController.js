@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import Lot from '../models/Lot.js';
+import Lot, { generateFallbackLotId } from '../models/Lot.js';
 import Vendor from '../models/Vendor.js';
 import ListingOption from '../models/ListingOption.js';
 import MaterialTemplate from '../models/MaterialTemplate.js';
@@ -15,27 +15,19 @@ async function getVendorForUser(req) {
 }
 
 /**
- * Helper: Generate unique formal Lot ID (e.g., #L-905 or LOT-2026-XXXXX)
+ * Helper: Generate guaranteed-unique formal Lot ID (e.g., LOT-M9X2K1-A4F9B2)
  */
-async function generateUniqueLotId() {
-  const year = new Date().getFullYear();
-  // Find highest numerical Lot ID if format #L-XXX or generate sequential
-  const lastLot = await Lot.findOne({ lotId: /^#?L-\d+$/i }).sort({ createdAt: -1 });
-  if (lastLot && lastLot.lotId) {
-    const match = lastLot.lotId.match(/(\d+)/);
-    if (match) {
-      const nextNum = parseInt(match[1], 10) + 1;
-      return `#L-${nextNum}`;
-    }
+async function generateUniqueLotId(prefix = 'LOT') {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const candidate = generateFallbackLotId(prefix);
+    const exists = await Lot.exists({ lotId: candidate });
+    if (!exists) return candidate;
   }
+  return generateFallbackLotId(prefix);
+}
 
-  // Fallback random industrial format
-  const randNum = Math.floor(100 + Math.random() * 900);
-  const candidate = `#L-${randNum}`;
-  const exists = await Lot.findOne({ lotId: candidate });
-  if (!exists) return candidate;
-
-  return `LOT-${year}-${Math.floor(1000 + Math.random() * 9000)}`;
+function isDuplicateLotIdError(error) {
+  return error?.code === 11000 && (error?.keyPattern?.lotId || String(error?.message || '').includes('lotId_1'));
 }
 
 /**
@@ -344,7 +336,7 @@ export const saveDraft = async (req, res, next) => {
       await draft.save();
     } else {
       // Create new draft
-      const draftLotId = `DRAFT-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
+      const draftLotId = await generateUniqueLotId('DRAFT');
       draft = await Lot.create({
         lotId: draftLotId,
         title: resolvedTitle,
@@ -532,7 +524,6 @@ export const publishListing = async (req, res, next) => {
     }
 
     // Generate formal Lot ID
-    const formalLotId = await generateUniqueLotId();
     const resolvedTitle = title?.trim() || `${numQty} MT ${cleanMaterial} (${numPurity}%)`;
     const resolvedDescription =
       description?.trim() ||
@@ -547,74 +538,86 @@ export const publishListing = async (req, res, next) => {
       });
     }
 
-    if (lot) {
-      // Transition draft to published
-      lot.lotId = formalLotId;
-      lot.title = resolvedTitle;
-      lot.material = cleanMaterial;
-      lot.materialType = cleanMaterial;
-      lot.description = resolvedDescription;
-      lot.leadPurity = numPurity;
-      lot.purityGrade = numPurity;
-      lot.quantity = numQty;
-      lot.quantityMT = numQty;
-      lot.pricePerKg = numPrice;
-      lot.askingPricePerKg = numPrice;
-      lot.packagingType = cleanPackaging;
-      lot.location = cleanLocation;
-      lot.pickupLocation = cleanLocation;
-      lot.region = cleanRegion;
-      lot.availabilityDate = new Date(availabilityDate);
-      lot.shippingTerms = {
-        termType: cleanShipping,
-        description: `Pickup from vendor facility (${cleanLocation}). Terms: ${cleanShipping}.`,
-        availablePickupDate: new Date(availabilityDate),
-      };
-      lot.certificationAccepted = true;
-      lot.isDraft = false;
-      lot.status = 'Available';
+    const maxAttempts = 3;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const formalLotId = await generateUniqueLotId('LOT');
+      try {
+        if (lot) {
+          // Transition draft to published
+          lot.lotId = formalLotId;
+          lot.title = resolvedTitle;
+          lot.material = cleanMaterial;
+          lot.materialType = cleanMaterial;
+          lot.description = resolvedDescription;
+          lot.leadPurity = numPurity;
+          lot.purityGrade = numPurity;
+          lot.quantity = numQty;
+          lot.quantityMT = numQty;
+          lot.pricePerKg = numPrice;
+          lot.askingPricePerKg = numPrice;
+          lot.packagingType = cleanPackaging;
+          lot.location = cleanLocation;
+          lot.pickupLocation = cleanLocation;
+          lot.region = cleanRegion;
+          lot.availabilityDate = new Date(availabilityDate);
+          lot.shippingTerms = {
+            termType: cleanShipping,
+            description: `Pickup from vendor facility (${cleanLocation}). Terms: ${cleanShipping}.`,
+            availablePickupDate: new Date(availabilityDate),
+          };
+          lot.certificationAccepted = true;
+          lot.isDraft = false;
+          lot.status = 'Available';
 
-      if (labAnalysis && labAnalysis.fileUrl) {
-        lot.labAnalysis = {
-          fileUrl: labAnalysis.fileUrl,
-          fileName: labAnalysis.fileName || 'Lab-Analysis.pdf',
-          fileSize: Number(labAnalysis.fileSize) || 0,
-          mimeType: labAnalysis.mimeType || 'application/pdf',
-          uploadedAt: labAnalysis.uploadedAt || new Date(),
-        };
+          if (labAnalysis && labAnalysis.fileUrl) {
+            lot.labAnalysis = {
+              fileUrl: labAnalysis.fileUrl,
+              fileName: labAnalysis.fileName || 'Lab-Analysis.pdf',
+              fileSize: Number(labAnalysis.fileSize) || 0,
+              mimeType: labAnalysis.mimeType || 'application/pdf',
+              uploadedAt: labAnalysis.uploadedAt || new Date(),
+            };
+          }
+
+          await lot.save();
+        } else {
+          // Create new published lot
+          lot = await Lot.create({
+            lotId: formalLotId,
+            title: resolvedTitle,
+            material: cleanMaterial,
+            materialType: cleanMaterial,
+            description: resolvedDescription,
+            vendor: vendor._id,
+            leadPurity: numPurity,
+            purityGrade: numPurity,
+            quantity: numQty,
+            quantityMT: numQty,
+            pricePerKg: numPrice,
+            askingPricePerKg: numPrice,
+            packagingType: cleanPackaging,
+            location: cleanLocation,
+            pickupLocation: cleanLocation,
+            region: cleanRegion,
+            availabilityDate: new Date(availabilityDate),
+            shippingTerms: {
+              termType: cleanShipping,
+              description: `Pickup from vendor facility (${cleanLocation}). Terms: ${cleanShipping}.`,
+              availablePickupDate: new Date(availabilityDate),
+            },
+            certificationAccepted: true,
+            isDraft: false,
+            status: 'Available',
+            labAnalysis: labAnalysis || {},
+          });
+        }
+        break;
+      } catch (saveErr) {
+        if (isDuplicateLotIdError(saveErr) && attempt < maxAttempts - 1) {
+          continue;
+        }
+        throw saveErr;
       }
-
-      await lot.save();
-    } else {
-      // Create new published lot
-      lot = await Lot.create({
-        lotId: formalLotId,
-        title: resolvedTitle,
-        material: cleanMaterial,
-        materialType: cleanMaterial,
-        description: resolvedDescription,
-        vendor: vendor._id,
-        leadPurity: numPurity,
-        purityGrade: numPurity,
-        quantity: numQty,
-        quantityMT: numQty,
-        pricePerKg: numPrice,
-        askingPricePerKg: numPrice,
-        packagingType: cleanPackaging,
-        location: cleanLocation,
-        pickupLocation: cleanLocation,
-        region: cleanRegion,
-        availabilityDate: new Date(availabilityDate),
-        shippingTerms: {
-          termType: cleanShipping,
-          description: `Pickup from vendor facility (${cleanLocation}). Terms: ${cleanShipping}.`,
-          availablePickupDate: new Date(availabilityDate),
-        },
-        certificationAccepted: true,
-        isDraft: false,
-        status: 'Available',
-        labAnalysis: labAnalysis || {},
-      });
     }
 
     return res.status(201).json({

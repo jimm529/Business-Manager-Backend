@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import dns from 'dns';
+import { ensureLotIndexes } from '../models/Lot.js';
 
 export const connectDB = async (customUri) => {
   const uri = customUri || process.env.MONGODB_URI?.trim() || process.env.MONGO_URI?.trim();
@@ -23,6 +24,7 @@ export const connectDB = async (customUri) => {
       serverSelectionTimeoutMS: 8000,
     });
     console.log(`[MongoDB] Connected: ${conn.connection.host} (${conn.connection.name})`);
+    await ensureLotIndexes();
     return conn;
   } catch (error) {
     console.error(`[MongoDB] Connection Error: ${error.message}`);
